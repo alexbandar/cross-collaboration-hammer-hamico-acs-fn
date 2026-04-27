@@ -1,0 +1,243 @@
+
+<style>
+  #graph-container { width: 100%; height: 520px; position: relative; overflow: hidden; background: transparent; border-radius: var(--border-radius-lg); border: 0.5px solid var(--color-border-tertiary); }
+  canvas { display: block; width: 100%; height: 100%; }
+  #legend { display: flex; gap: 20px; flex-wrap: wrap; margin: 12px 0 0; font-size: 12px; color: var(--color-text-secondary); }
+  .leg { display: flex; align-items: center; gap: 6px; }
+  .dot { width: 12px; height: 12px; border-radius: 50%; flex-shrink: 0; }
+  #tooltip { position: absolute; pointer-events: none; background: var(--color-background-primary); border: 0.5px solid var(--color-border-secondary); border-radius: var(--border-radius-md); padding: 6px 10px; font-size: 12px; color: var(--color-text-primary); display: none; max-width: 180px; line-height: 1.5; }
+</style>
+<h2 class="sr-only">3D node graph showing cross-collaborative connections between organizations via Microstructure Analysis and Cost Analysis.</h2>
+<div id="graph-container">
+  <canvas id="c"></canvas>
+  <div id="tooltip"></div>
+</div>
+<div id="legend">
+  <div class="leg"><div class="dot" style="background:#E24B4A"></div> Microstructure Analysis</div>
+  <div class="leg"><div class="dot" style="background:#378ADD"></div> Cost Analysis</div>
+  <div class="leg"><div class="dot" style="background:#EF9F27"></div> Both</div>
+  <div class="leg"><div class="dot" style="background:#888780;width:8px;height:8px;border-radius:2px"></div> Organization / Contract</div>
+  <span style="margin-left:auto;color:var(--color-text-tertiary)">drag to rotate · scroll to zoom</span>
+</div>
+<script>
+const canvas = document.getElementById('c');
+const ct = document.getElementById('graph-container');
+const tooltip = document.getElementById('tooltip');
+const gl = canvas.getContext('2d');
+
+const nodes = [
+  { id: 'HAMMER-RT308',    label: 'HAMMER\nRT 308',   micro: true,  cost: false, type: 'contract', x3: 0,    y3: 2.2,  z3: 0 },
+  { id: 'ForgeNest-PQ',    label: 'ForgeNest\nPart Qual.', micro: true, cost: false, type: 'company', x3: -2,   y3: 1.5,  z3: 1 },
+  { id: 'SWIB',            label: 'SWIB\nTask',        micro: true,  cost: false, type: 'contract', x3: 2,    y3: 1.5,  z3: 1 },
+  { id: 'BFA',             label: 'BFA\nTask',         micro: true,  cost: false, type: 'contract', x3: 0,    y3: 1.5,  z3: -2 },
+  { id: 'HAMMER-TEA',      label: 'HAMMER\nTEA',       micro: false, cost: true,  type: 'contract', x3: -2,   y3: -1.5, z3: -1 },
+  { id: 'ForgeNest-Mktg',  label: 'ForgeNest\nMktg.',  micro: false, cost: true,  type: 'company', x3: 2,    y3: -1.5, z3: -1 },
+  { id: 'Microstructure',  label: 'Microstructure\nAnalysis', micro: true, cost: false, type: 'need', x3: 0,  y3: 3.8,  z3: 0 },
+  { id: 'CostAnalysis',    label: 'Cost\nAnalysis',    micro: false, cost: true,  type: 'need',     x3: 0,   y3: -3.8, z3: 0 },
+];
+
+const edges = [
+  { a: 'HAMMER-RT308',   b: 'Microstructure', type: 'micro' },
+  { a: 'ForgeNest-PQ',   b: 'Microstructure', type: 'micro' },
+  { a: 'SWIB',           b: 'Microstructure', type: 'micro' },
+  { a: 'BFA',            b: 'Microstructure', type: 'micro' },
+  { a: 'HAMMER-TEA',     b: 'CostAnalysis',   type: 'cost' },
+  { a: 'ForgeNest-Mktg', b: 'CostAnalysis',   type: 'cost' },
+  { a: 'HAMMER-RT308',   b: 'ForgeNest-PQ',   type: 'micro' },
+  { a: 'HAMMER-RT308',   b: 'SWIB',           type: 'micro' },
+  { a: 'HAMMER-RT308',   b: 'BFA',            type: 'micro' },
+  { a: 'ForgeNest-PQ',   b: 'SWIB',           type: 'micro' },
+  { a: 'ForgeNest-PQ',   b: 'BFA',            type: 'micro' },
+  { a: 'SWIB',           b: 'BFA',            type: 'micro' },
+  { a: 'HAMMER-TEA',     b: 'ForgeNest-Mktg', type: 'cost' },
+];
+
+const colors = {
+  micro: '#E24B4A',
+  cost:  '#378ADD',
+  both:  '#EF9F27',
+  need:  '#1D9E75',
+  org:   '#888780'
+};
+
+function nodeColor(n) {
+  if (n.type === 'need') {
+    return n.micro ? colors.micro : colors.cost;
+  }
+  if (n.micro && n.cost) return colors.both;
+  if (n.micro) return colors.micro;
+  if (n.cost) return colors.cost;
+  return colors.org;
+}
+
+let rotX = -0.28, rotY = 0.6, zoom = 68;
+let dragging = false, lastMx, lastMy;
+let hovered = null;
+let animReq;
+
+function resize() {
+  const dpr = window.devicePixelRatio || 1;
+  const r = ct.getBoundingClientRect();
+  canvas.width = r.width * dpr;
+  canvas.height = r.height * dpr;
+  canvas.style.width = r.width + 'px';
+  canvas.style.height = r.height + 'px';
+  gl.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+
+function project(x3, y3, z3) {
+  const cx = Math.cos(rotX), sx = Math.sin(rotX);
+  const cy = Math.cos(rotY), sy = Math.sin(rotY);
+  const y1 = y3 * cx - z3 * sx;
+  const z1 = y3 * sx + z3 * cx;
+  const x2 = x3 * cy + z1 * sy;
+  const z2 = -x3 * sy + z1 * cy;
+  const fov = zoom;
+  const scale = fov / (fov + z2 * 8);
+  const W = parseInt(canvas.style.width) || 600;
+  const H = parseInt(canvas.style.height) || 520;
+  return { sx: W / 2 + x2 * fov * scale, sy: H / 2 - y1 * fov * scale, z2, scale };
+}
+
+function draw() {
+  const W = parseInt(canvas.style.width) || 600;
+  const H = parseInt(canvas.style.height) || 520;
+  gl.clearRect(0, 0, W, H);
+
+  const proj = nodes.map(n => ({ ...project(n.x3, n.y3, n.z3), node: n }));
+  const idxMap = {};
+  nodes.forEach((n, i) => idxMap[n.id] = i);
+
+  const sorted = edges.slice().sort((a, b) => {
+    const za = (proj[idxMap[a.a]].z2 + proj[idxMap[a.b]].z2) / 2;
+    const zb = (proj[idxMap[b.a]].z2 + proj[idxMap[b.b]].z2) / 2;
+    return za - zb;
+  });
+
+  sorted.forEach(e => {
+    const pa = proj[idxMap[e.a]];
+    const pb = proj[idxMap[e.b]];
+    const depth = (pa.z2 + pb.z2) / 2;
+    const alpha = Math.max(0.15, Math.min(0.7, 0.4 + depth * 0.04));
+    const col = e.type === 'micro' ? colors.micro : colors.cost;
+    gl.beginPath();
+    gl.moveTo(pa.sx, pa.sy);
+    gl.lineTo(pb.sx, pb.sy);
+    gl.strokeStyle = col + Math.round(alpha * 255).toString(16).padStart(2,'0');
+    gl.lineWidth = 1.2;
+    gl.setLineDash([]);
+    gl.stroke();
+  });
+
+  const nodeSorted = proj.slice().sort((a, b) => a.z2 - b.z2);
+
+  nodeSorted.forEach(p => {
+    const n = p.node;
+    const r = n.type === 'need' ? 10 * p.scale : 7 * p.scale;
+    const col = nodeColor(n);
+    const isHov = hovered === n.id;
+
+    gl.beginPath();
+    gl.arc(p.sx, p.sy, r + (isHov ? 3 : 0), 0, Math.PI * 2);
+    gl.fillStyle = col + '33';
+    gl.fill();
+
+    gl.beginPath();
+    gl.arc(p.sx, p.sy, r, 0, Math.PI * 2);
+    gl.fillStyle = col + 'dd';
+    gl.fill();
+    gl.strokeStyle = col;
+    gl.lineWidth = 1.5;
+    gl.stroke();
+
+    gl.fillStyle = 'var(--color-text-primary)';
+    gl.font = `${n.type === 'need' ? 500 : 400} ${Math.round(10 * Math.max(0.7, p.scale))}px var(--font-sans, sans-serif)`;
+    gl.textAlign = 'center';
+    const lines = n.label.split('\n');
+    const lineH = 13 * Math.max(0.7, p.scale);
+    lines.forEach((l, i) => {
+      gl.fillText(l, p.sx, p.sy + r + 12 + i * lineH);
+    });
+  });
+}
+
+function getHovered(mx, my) {
+  const proj = nodes.map(n => ({ ...project(n.x3, n.y3, n.z3), node: n }));
+  for (let i = proj.length - 1; i >= 0; i--) {
+    const p = proj[i];
+    const r = (p.node.type === 'need' ? 10 : 7) * p.scale + 6;
+    if (Math.hypot(mx - p.sx, my - p.sy) < r) return p.node.id;
+  }
+  return null;
+}
+
+canvas.addEventListener('mousedown', e => {
+  dragging = true;
+  lastMx = e.offsetX;
+  lastMy = e.offsetY;
+});
+window.addEventListener('mouseup', () => dragging = false);
+canvas.addEventListener('mousemove', e => {
+  if (dragging) {
+    const dx = e.offsetX - lastMx;
+    const dy = e.offsetY - lastMy;
+    rotY += dx * 0.008;
+    rotX += dy * 0.008;
+    lastMx = e.offsetX;
+    lastMy = e.offsetY;
+    draw();
+  } else {
+    const h = getHovered(e.offsetX, e.offsetY);
+    if (h !== hovered) { hovered = h; draw(); }
+    if (h) {
+      const n = nodes.find(x => x.id === h);
+      const tags = [];
+      if (n.micro) tags.push('Microstructure Analysis');
+      if (n.cost)  tags.push('Cost Analysis');
+      tooltip.innerHTML = `<strong>${n.label.replace('\n', ' ')}</strong><br>${tags.join(', ') || '—'}`;
+      tooltip.style.display = 'block';
+      tooltip.style.left = (e.offsetX + 14) + 'px';
+      tooltip.style.top  = (e.offsetY - 8) + 'px';
+      canvas.style.cursor = 'pointer';
+    } else {
+      tooltip.style.display = 'none';
+      canvas.style.cursor = 'grab';
+    }
+  }
+});
+canvas.addEventListener('mouseleave', () => { tooltip.style.display = 'none'; hovered = null; draw(); });
+canvas.addEventListener('wheel', e => {
+  zoom = Math.max(30, Math.min(150, zoom - e.deltaY * 0.1));
+  draw();
+  e.preventDefault();
+}, { passive: false });
+
+canvas.addEventListener('touchstart', e => {
+  dragging = true;
+  lastMx = e.touches[0].clientX;
+  lastMy = e.touches[0].clientY;
+}, { passive: true });
+window.addEventListener('touchend', () => dragging = false);
+canvas.addEventListener('touchmove', e => {
+  if (!dragging) return;
+  const dx = e.touches[0].clientX - lastMx;
+  const dy = e.touches[0].clientY - lastMy;
+  rotY += dx * 0.008;
+  rotX += dy * 0.008;
+  lastMx = e.touches[0].clientX;
+  lastMy = e.touches[0].clientY;
+  draw();
+}, { passive: true });
+
+function animate() {
+  rotY += 0.003;
+  draw();
+  animReq = requestAnimationFrame(animate);
+}
+
+canvas.addEventListener('mousedown', () => cancelAnimationFrame(animReq));
+
+resize();
+window.addEventListener('resize', () => { resize(); draw(); });
+animate();
+</script>
